@@ -1,3 +1,6 @@
 
 #Written by scripts/Invoke-MFPester.ps1
 coverage.xml
+
+#Local builds, from Build-MFProject and Invoke-MFBuildPreRelease
+build/
