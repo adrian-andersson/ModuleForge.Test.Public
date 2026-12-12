@@ -294,7 +294,7 @@ $why = if(!$latestTag){
 $fromTag = if($latestTag){ & $escape $latestTag.Tag }else{ 'no release yet' }
 #Promote to Stable stops if any commit has landed since the prerelease it promotes, and merging this branch adds one, so it
 #always comes after a Next Prerelease with this branch in it, never instead of one
-$recommend = if($promoteVersion){ "**$nextChoice**, then **Promote to Stable** once it's tested, if this finishes the series" }else{ "**$nextChoice**" }
+$recommend = if($promoteVersion){ "**$nextChoice**, then **Promote to Stable** once it's tested and nothing else is coming for the series" }else{ "**$nextChoice**" }
 $impact = "$fromTag → v$nextVersion$(if($promoteVersion){ ", then → v$promoteVersion when promoted" })"
 #How: the option to pick, word for word, from the project's own Build and Release file, as a project can change them.
 #The platform running this first, as a project can have both. Without one, the choice's name
@@ -319,7 +319,7 @@ $optionFor = { param([string]$Choice)
 }
 #Two runs, in order, as a numbered list. The blank line starts the list in every renderer
 $how = if($promoteVersion){
-    "run Build and Release:`n`n1. $(& $optionFor $nextChoice): a prerelease with this branch in it`n2. $(& $optionFor 'Promote to Stable'): once that's tested, if nothing else is coming for the series"
+    "run Build and Release:`n`n1. $(& $optionFor $nextChoice): a prerelease with this branch in it`n2. $(& $optionFor 'Promote to Stable'): once that's tested and nothing else is coming for the series"
 }else{
     "run Build and Release, and choose $(& $optionFor $nextChoice)"
 }
