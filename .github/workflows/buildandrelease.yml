@@ -1,6 +1,6 @@
 name: Build and Release
 #[ModuleForge x.y.z, trigger] marks a run that was asked to test that ModuleForge version, which Build Test reads to report it too
-run-name: "Build and Release: ${{ inputs.release }}${{ inputs.moduleforge_version && format(' [ModuleForge {0}, {1}]', inputs.moduleforge_version, inputs.downstream_trigger || 'manual') || '' }}${{ inputs.dry_run && ' - DRY RUN' || '' }}"
+run-name: "Build and Release: ${{ inputs.release }}${{ inputs.moduleforge_version && format(' [ModuleForge {0}, {1}]', inputs.moduleforge_version, inputs.downstream_trigger || 'manual') || '' }}${{ inputs.dry_run && ' - DRY RUN' || '' }}${{ inputs.handover && format(' - for {0}', inputs.handover) || '' }}"
 
 # ModuleForge.Test.Public: the ModuleForge GitHub scaffold, with one change. Build and Release can install an exact
 # ModuleForge version from PSGallery, through the Advanced moduleforge_version input.
@@ -68,6 +68,11 @@ on:
         required: false
         default: false
         type: boolean
+      handover:
+        description: 'Set by the Release Handover: the pull request and who asked for this release, for the run name. Leave empty when running by hand'
+        required: false
+        default: ''
+        type: string
 
 #One release at a time, so two runs can't work out the same version. A run started while one is going waits for it
 concurrency:
