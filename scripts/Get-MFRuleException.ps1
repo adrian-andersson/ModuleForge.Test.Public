@@ -7,7 +7,8 @@
         the change makes to the rules, as a decision to check rather than a fault:
 
           Suppression  a SuppressMessageAttribute that's new, or whose Justification changed, with its rule, where it
-                       applies, and its Justification
+                       applies, and its Justification. Not the one New-MFFunction starts every test file with, for
+                       PSUseDeclaredVarsMoreThanAssignments, as it comes with the file and nobody decided it
           Skip         a test newly skipped: -Skip on an It, Context or Describe, or Set-ItResult -Skipped, -Pending or
                        -Inconclusive, with its condition or reason. Also a test file removed while the file it tested is
                        still there
@@ -18,7 +19,9 @@
           Lint         a rule newly excluded, or a severity no longer checked, in the lint workflow
 
         Suppressions and skips are read from each changed file's syntax, on both sides, so reformatting one isn't listed.
-        Only files changed since -Base are read, so it's quick on a large project.
+        One that was in a deleted file isn't listed either, wherever it is now, so moving files, committed or not, or
+        under Invoke-MFPreFlight -Snapshot, which copies uncommitted work in as new files, lists nothing. Only files
+        changed since -Base are read, so it's quick on a large project.
 
         Standalone, so CI can run it without installing ModuleForge. It keeps its own copy of the defaults
         Get-MFCheckSetting gives a setting the config hasn't got, and a test checks the two agree. Advisory only: it never
@@ -89,6 +92,9 @@ $checkDefaults = [ordered]@{
     lintMustPass                = $false
     projectRulesMustPass        = @()
 }
+
+#The Justification of the suppression New-MFFunction's test template starts a test file with. A test checks the two agree
+$templateJustification = 'PSScriptAnalyzer cannot see Pester BeforeAll scoping'
 
 $exceptions = [Collections.Generic.List[psobject]]::new()
 $newException = {
@@ -249,6 +255,19 @@ try
         }
     }
 
+    #What the deleted files held, so a suppression or skip that moved to another file isn't new. git sees a move only once
+    #the new file is tracked, so one not yet committed, or under preflight's -Snapshot, which copies uncommitted work in
+    #as new files, is a deleted file and a new one
+    $movedSuppressions = [Collections.Generic.HashSet[string]]::new()
+    $movedSkips = [Collections.Generic.HashSet[string]]::new()
+    foreach($file in $changed.Where({ $_.Status -eq 'D' -and $_.BasePath -match '\.(ps1|psm1)$' }))
+    {
+        $deletedAst = & $parse (& $baseText $file.BasePath)
+        foreach($suppression in @(& $suppressionsIn $deletedAst)){ $null = $movedSuppressions.Add("$($suppression.Key)|$($suppression.Justification)") }
+        if($file.BasePath -match '\.Tests\.ps1$'){ foreach($skip in @(& $skipsIn $deletedAst)){ $null = $movedSkips.Add($skip.Key) } }
+    }
+    Write-Verbose "$($movedSuppressions.Count) suppressions and $($movedSkips.Count) skips in deleted files"
+
     foreach($file in $changed.Where({ $_.Status -ne 'D' -and $_.Path -match '\.(ps1|psm1)$' }))
     {
         $headAst = & $parse (& $headText $file.Path)
@@ -260,6 +279,11 @@ try
         {
             $was = $before[$suppression.Key]
             if($was -and $was.Justification -eq $suppression.Justification){ continue }
+            #The line New-MFFunction's test template starts every test file with, word for word, on the whole file. It comes
+            #with the file, so listing it for each new test hides the suppressions someone decided. Reworded, or in any
+            #other file, it's listed
+            if($file.Path -match '\.Tests\.ps1$' -and $suppression.Key -eq 'the whole file|PSUseDeclaredVarsMoreThanAssignments|||' -and $suppression.Justification -eq $templateJustification){ continue }
+            if(!$was -and $movedSuppressions.Contains("$($suppression.Key)|$($suppression.Justification)")){ continue }
             $detail = if($was){ "Justification changed from '$($was.Justification)' to '$($suppression.Justification)'" }
                 elseif($suppression.Justification){ "Justification: $($suppression.Justification)" }
                 else{ 'No Justification' }
@@ -271,7 +295,7 @@ try
         $skippedBefore = [Collections.Generic.HashSet[string]]::new([string[]]@(@(& $skipsIn $baseAst) | ForEach-Object { $_.Key }))
         foreach($skip in @(& $skipsIn $headAst))
         {
-            if($skippedBefore.Contains($skip.Key)){ continue }
+            if($skippedBefore.Contains($skip.Key) -or $movedSkips.Contains($skip.Key)){ continue }
             & $newException 'Skip' $file.Path $skip.Line $skip.Name $skip.How
         }
     }
