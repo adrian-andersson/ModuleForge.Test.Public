@@ -10,6 +10,8 @@
           - every file that shouldn't be signed is the same in both, byte for byte
           - every file that should be signed starts with exactly what was built, and all that follows is one signature
           - each of those signatures is Valid, from the certificate -Thumbprint names, with a timestamp
+          - each of those files reads the same on every machine: one with characters outside ASCII needs a byte order
+            mark, or its signature is only valid where the code page is the one it was signed with
 
         So whatever ran in the sign job, it can't have changed the module's code without this stopping the release.
 
@@ -120,6 +122,13 @@ try{
             }
         }
 
+        #One character for each byte. Get-AuthenticodeSignature can't show this, as it only knows this machine's code page
+        $raw = [Text.Encoding]::Latin1.GetString($after)
+        if($raw -cmatch '[^\x00-\x7F]' -and $raw -cnotmatch '\A(\xEF\xBB\xBF|\xFF\xFE|\xFE\xFF)')
+        {
+            $problems.Add("$name has characters outside ASCII and no byte order mark, so its signature can read as HashMismatch on another machine")
+        }
+
         $folder = Join-Path -Path $working -ChildPath ([guid]::NewGuid().ToString('n'))
         $null = New-Item -ItemType Directory -Path $folder
         $path = Join-Path -Path $folder -ChildPath (Split-Path -Path $name -Leaf)
@@ -166,7 +175,8 @@ try{
                     $refused = $false
                     try{ $null = & $env:MF_UNSIGNED_SCRIPT }catch{ $refused = $true }
                     if(!$refused){ throw 'An unsigned script ran, so the AllSigned execution policy isn''t in force, and this would prove nothing' }
-                    $module = Import-Module -Name $env:MF_SIGNED_MANIFEST -PassThru
+                    #A validators file loads as a module of its own, and -PassThru gives that too
+                    $module = Import-Module -Name $env:MF_SIGNED_MANIFEST -PassThru | Where-Object Name -eq ([IO.Path]::GetFileNameWithoutExtension($env:MF_SIGNED_MANIFEST))
                     "Imported $($module.Name), with $($module.ExportedCommands.Count) commands"
                 } 2>&1
                 if($LASTEXITCODE -eq 0){ $imported = "$($output | Select-Object -Last 1)" }else{
