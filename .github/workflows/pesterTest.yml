@@ -241,13 +241,23 @@ jobs:
 
       - name: Install dependencies
         shell: pwsh
+        env:
+          #The token of each feed in BuildRepositories.psd1 that needs one. A secret that isn't set does nothing
+          MF_FEED_TOKEN_1: ${{ secrets.MF_FEED_TOKEN_1 }}
+          MF_FEED_TOKEN_2: ${{ secrets.MF_FEED_TOKEN_2 }}
+          MF_FEED_TOKEN_3: ${{ secrets.MF_FEED_TOKEN_3 }}
+          MF_FEED_TOKEN_4: ${{ secrets.MF_FEED_TOKEN_4 }}
+          MF_FEED_TOKEN_5: ${{ secrets.MF_FEED_TOKEN_5 }}
         run: |
           #What testDependencies in moduleForgeConfig.xml asks for: None, PesterAndScriptAnalyzer (the default) or All. Never ModuleForge
-          $installed = ./scripts/Install-MFBuildDependencies.ps1 -ForTests
+          #What All adds to the build tools is saved into the run's own folder, and where each module came from is checked before any of it runs
+          $savePath = Join-Path -Path $env:RUNNER_TEMP -ChildPath 'mfModules'
+          $installed = ./scripts/Install-MFBuildDependencies.ps1 -ForTests -SavePath $savePath
           $installed|Format-Table -Property Name,Version,Description
           #Each step is a new session, so the test step imports exactly these versions, and the comment says where they came from
           "MF_TEST_MODULES=$(($installed|ForEach-Object { "$($_.Name)=$($_.ModuleVersion)" }) -join ';')" >> $env:GITHUB_ENV
           "MF_TEST_MODULE_SOURCES=$(($installed|ForEach-Object { "$($_.Name)|$($_.Version)|$($_.Description)" }) -join ';')" >> $env:GITHUB_ENV
+          if(Test-Path -LiteralPath $savePath){ "MF_DEPENDENCY_PATH=$savePath" >> $env:GITHUB_ENV }
 
       - name: Run Pester tests
         shell: pwsh
@@ -261,6 +271,8 @@ jobs:
           $testsMustPass, $mustPassSetting = if($withCoverage){ "$($plan.coverageTestsMustPass)", 'pesterCoverageTestsMustPass' }else{ "$($plan.additionalMustPass)", 'pesterAdditionalMustPass' }
           $toolSources = "$env:MF_TEST_MODULE_SOURCES"
           $outputFile = "$env:GITHUB_OUTPUT"
+          #What the module depends on, as saved for this run, ahead of anything else on the machine
+          if($env:MF_DEPENDENCY_PATH){ $env:PSModulePath = "$($env:MF_DEPENDENCY_PATH)$([IO.Path]::PathSeparator)$($env:PSModulePath)" }
           #Exactly the versions the install step resolved, so a newer copy elsewhere on the runner can't take their place
           foreach($entry in ($env:MF_TEST_MODULES -split ';' | Where-Object { $_ }))
           {
@@ -346,17 +358,18 @@ jobs:
             }
             if($withCoverage)
             {
-              $outputs.coverage = [math]::Round($pesterCapture.CodeCoverage.CoveragePercent, 0)
               #BEGIN coverage by file
+              #Never rounded up to 100, as that would say everything was run
+              $roundPercent = { param([double]$Percent, [int]$Digits) if($Percent -lt 100){ [math]::Min(100 - [math]::Pow(10, -$Digits), [math]::Round($Percent, $Digits)) }else{ 100 } }
               #From the commands Pester ran and missed, so there's no second run. A file with commands, none run, is at 0%. A file
               #with none, such as one holding only a class, an enum or data, has nothing to measure, and is left out of every figure
               $fileCounts = @{}
               foreach($command in @($pesterCapture.CodeCoverage.CommandsExecuted)){ $file = & $relative $command.File; if(!$fileCounts[$file]){ $fileCounts[$file] = @{ Hit = 0; Missed = 0 } }; $fileCounts[$file].Hit++ }
               foreach($command in @($pesterCapture.CodeCoverage.CommandsMissed)){ $file = & $relative $command.File; if(!$fileCounts[$file]){ $fileCounts[$file] = @{ Hit = 0; Missed = 0 } }; $fileCounts[$file].Missed++ }
-              $measured = @($fileCounts.GetEnumerator() | ForEach-Object { [PSCustomObject][ordered]@{ file = $_.Key; commands = $_.Value.Hit + $_.Value.Missed; executed = $_.Value.Hit; percent = [math]::Round(100 * $_.Value.Hit / ($_.Value.Hit + $_.Value.Missed), 1) } } | Sort-Object -Property percent, file)
+              $measured = @($fileCounts.GetEnumerator() | ForEach-Object { [PSCustomObject][ordered]@{ file = $_.Key; commands = $_.Value.Hit + $_.Value.Missed; executed = $_.Value.Hit; percent = & $roundPercent (100 * $_.Value.Hit / ($_.Value.Hit + $_.Value.Missed)) 1 } } | Sort-Object -Property percent, file)
               $sourceFiles = @(Get-ChildItem -LiteralPath $pesterConfigHash.CodeCoverage.Path -Filter '*.ps1' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch '\.Tests\.ps1$' } | ForEach-Object { & $relative $_.FullName })
               $fileCoverage = [ordered]@{
-                average = $(if($measured){ [math]::Round(($measured | Measure-Object -Property percent -Average).Average, 1) }else{ 100 })
+                average = $(if($measured){ & $roundPercent ($measured | Measure-Object -Property percent -Average).Average 1 }else{ 100 })
                 belowTarget = @($measured | Where-Object percent -lt $fileTarget).Count
                 atZero = @($measured | Where-Object percent -eq 0 | Select-Object -First 50 | ForEach-Object file)
                 atZeroCount = @($measured | Where-Object percent -eq 0).Count
@@ -366,6 +379,7 @@ jobs:
                 nothingToMeasureCount = @($sourceFiles | Where-Object { !$fileCounts.ContainsKey($_) }).Count
               }
               #END coverage by file
+              $outputs.coverage = & $roundPercent $pesterCapture.CodeCoverage.CoveragePercent 0
               $outputs.fileCoverage = $fileCoverage
               #BEGIN test size
               #Tests many times longer than the code they test, from the project's audit, as a hint. Nothing when the project's
@@ -529,7 +543,7 @@ jobs:
                 $ccp = [int](& $number $Plan.coverageTarget)
                 $midpoint = $ccp + ((100 - $ccp) / 2)
                 #Below a target with its must-pass setting off doesn't fail the check, so it's yellow, not red
-                $badge = $(if($cc -lt $ccp){ if("$($Plan.coverageMustPass)" -eq 'true'){"🔴 Below the target"}else{"🟡 Below the target, which doesn't fail the check"} }elseIf($cc -lt $midpoint){"🟡 Just above the target"}elseIf($cc -lt 98){"🟢 Good coverage"}else{"🟢 Perfect coverage 🏅"})
+                $badge = $(if($cc -lt $ccp){ if("$($Plan.coverageMustPass)" -eq 'true'){"🔴 Below the target"}else{"🟡 Below the target, which doesn't fail the check"} }elseIf($cc -lt $midpoint){"🟡 Just above the target"}elseIf($cc -lt 100){"🟢 Good coverage"}else{"🟢 Perfect coverage 🏅"})
                 ''
                 '#### 📊 Code Coverage'
                 "**Coverage:** $($cc)% $badge"
